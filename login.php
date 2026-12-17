@@ -1,39 +1,70 @@
 <?php
+// ============================================================
+// Login - Aplikasi Penjualan
+// Nama  : Reffa Fabyan Maulana
+// Kelas : XI PPLG 3
+// Tugas : Remedial Pemrograman Web - Modul 3 (CRUD Pengguna)
+//
+// Perbaikan dari versi sebelumnya:
+// Password sekarang dicek dengan password_verify().
+// Data lama yang masih MD5 tetap bisa login, lalu otomatis
+// di-upgrade menjadi password_hash() yang jauh lebih aman.
+// ============================================================
+
 session_start();
 require_once 'config/database.php';
 
 if (isset($_SESSION['id_user'])) {
-    header("Location: index.php");
+    header('Location: index.php');
     exit;
 }
 
 $error = '';
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $username = trim($_POST['username']);
-    $password = md5($_POST['password']);
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $username       = trim($_POST['username'] ?? '');
+    $password_input = $_POST['password'] ?? '';
 
-    $stmt = $koneksi->prepare("SELECT id_user, nama, password, role FROM user WHERE username = ?");
-    $stmt->bind_param("s", $username);
+    // Prepared statement: mencegah SQL Injection
+    $stmt = $koneksi->prepare(
+        'SELECT id_user, nama, password, role FROM user WHERE username = ?'
+    );
+    $stmt->bind_param('s', $username);
     $stmt->execute();
-    $result = $stmt->get_result();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
 
-    if ($result->num_rows > 0) {
-        $row = $result->fetch_assoc();
-        if ($password === $row['password']) {
+    if (!$row) {
+        $error = 'Username tidak ditemukan dalam sistem!';
+    } else {
+        $password_cocok = false;
+
+        if (password_verify($password_input, $row['password'])) {
+            // Password sudah format baru (password_hash)
+            $password_cocok = true;
+        } elseif (hash_equals($row['password'], md5($password_input))) {
+            // Password masih format lama (MD5) -> cocok, lalu upgrade
+            $password_cocok = true;
+            $hash_baru = password_hash($password_input, PASSWORD_DEFAULT);
+            $upgrade = $koneksi->prepare(
+                'UPDATE user SET password = ? WHERE id_user = ?'
+            );
+            $upgrade->bind_param('si', $hash_baru, $row['id_user']);
+            $upgrade->execute();
+            $upgrade->close();
+        }
+
+        if ($password_cocok) {
+            session_regenerate_id(true);
             $_SESSION['id_user'] = $row['id_user'];
             $_SESSION['nama']    = $row['nama'];
             $_SESSION['role']    = $row['role'];
-            header("Location: index.php");
+            header('Location: index.php');
             exit;
-        } else {
-            $error = "Password yang Anda masukkan salah!";
         }
-    } else {
-        $error = "Username tidak ditemukan dalam sistem!";
-    }
 
-    $stmt->close();
+        $error = 'Password yang Anda masukkan salah!';
+    }
 }
 ?>
 <!DOCTYPE html>
@@ -52,7 +83,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 <h3 class="fw-bold text-primary mb-1">Masuk Sistem</h3>
                 <p class="text-muted small">Aplikasi Penjualan &amp; Kasir Modern</p>
             </div>
-            <?php if ($error != ''): ?>
+            <?php if ($error !== ''): ?>
                 <div class="alert alert-danger py-2 small mb-3"><?= htmlspecialchars($error); ?></div>
             <?php endif; ?>
             <form action="login.php" method="POST">

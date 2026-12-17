@@ -1,9 +1,25 @@
 <?php
+// ============================================================
+// Modul 3 - CRUD Pengguna (Create, Read, Update, Delete)
+// Nama  : Reffa Fabyan Maulana
+// Kelas : XI PPLG 3
+// Tugas : Remedial Pemrograman Web
+//
+// Perbaikan dari versi sebelumnya:
+// 1. Password disimpan dengan password_hash() (sebelumnya MD5).
+// 2. Hapus data memakai POST + token CSRF (sebelumnya link GET,
+//    sehingga data bisa terhapus hanya karena link dibuka).
+// 3. Validasi username (3-50 karakter: huruf, angka, titik,
+//    garis bawah) dan password minimal 6 karakter.
+// 4. Semua query memakai prepared statement (anti SQL Injection)
+//    dan semua output di-escape dengan htmlspecialchars() (anti XSS).
+// ============================================================
 
 if (!isset($_SESSION['id_user'])) {
     exit('Silakan login terlebih dahulu.');
 }
 
+// Hanya Admin yang boleh mengelola data pengguna
 if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Admin') {
     echo '<div class="alert alert-danger shadow-sm mt-4">
     <h5><i class="bi bi-shield-lock-fill me-2"></i>Akses Ditolak!</h5>
@@ -12,9 +28,26 @@ if (!isset($_SESSION['role']) || $_SESSION['role'] !== 'Admin') {
     return;
 }
 
+// Token CSRF: bukti bahwa form dikirim dari halaman ini sendiri
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+$csrf_token = $_SESSION['csrf_token'];
+
+function csrf_valid($token)
+{
+    return isset($_SESSION['csrf_token'])
+        && is_string($token)
+        && hash_equals($_SESSION['csrf_token'], $token);
+}
+
 $aksi = isset($_GET['aksi']) ? $_GET['aksi'] : 'view';
+
 switch ($aksi) {
 
+    // ========================================================
+    // READ - Menampilkan daftar pengguna + fitur pencarian
+    // ========================================================
     case 'view':
         $keyword = isset($_GET['cari']) ? trim($_GET['cari']) : '';
 
@@ -78,9 +111,15 @@ switch ($aksi) {
                                     <a class="btn btn-outline-warning btn-sm rounded-pill w-50" href="index.php?page=user&aksi=edit&id=<?= (int)$row['id_user']; ?>">
                                         <i class="bi bi-pencil"></i> Edit
                                     </a>
-                                    <a class="btn btn-outline-danger btn-sm rounded-pill w-50" href="index.php?page=user&aksi=hapus&id=<?= (int)$row['id_user']; ?>" onclick="return confirm('Yakin ingin menghapus pengguna ini?');">
-                                        <i class="bi bi-trash"></i> Hapus
-                                    </a>
+                                    <!-- Hapus memakai form POST + CSRF, bukan link GET -->
+                                    <form action="index.php?page=user&aksi=hapus" method="POST" class="w-50"
+                                          onsubmit="return confirm('Yakin ingin menghapus pengguna ini?');">
+                                        <input type="hidden" name="id" value="<?= (int)$row['id_user']; ?>">
+                                        <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token); ?>">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm rounded-pill w-100">
+                                            <i class="bi bi-trash"></i> Hapus
+                                        </button>
+                                    </form>
                                 </div>
                             </div>
                         </div>
@@ -100,27 +139,40 @@ switch ($aksi) {
         }
         break;
 
+    // ========================================================
+    // CREATE - Menambah pengguna baru
+    // ========================================================
     case 'tambah':
         $pesan = '';
         if (isset($_POST['simpan'])) {
-            $nama = trim($_POST['nama']);
-            $username = trim($_POST['username']);
-            $password_input = $_POST['password'];
-            $role = $_POST['role'];
-            if (!in_array($role, ['Admin', 'Kasir'], true)) {
+            $nama           = trim($_POST['nama'] ?? '');
+            $username       = trim($_POST['username'] ?? '');
+            $password_input = $_POST['password'] ?? '';
+            $role           = $_POST['role'] ?? '';
+
+            if (!csrf_valid($_POST['csrf_token'] ?? '')) {
+                $pesan = 'Sesi form tidak valid. Silakan muat ulang halaman.';
+            } elseif (!in_array($role, ['Admin', 'Kasir'], true)) {
                 $pesan = 'Role yang dipilih tidak valid.';
             } elseif ($nama === '' || $username === '' || $password_input === '') {
                 $pesan = 'Semua kolom wajib diisi.';
+            } elseif (!preg_match('/^[a-zA-Z0-9_.]{3,50}$/', $username)) {
+                $pesan = 'Username harus 3-50 karakter (huruf, angka, titik, atau garis bawah).';
+            } elseif (strlen($password_input) < 6) {
+                $pesan = 'Password minimal 6 karakter.';
             } else {
+                // Cek username belum dipakai pengguna lain
                 $cek = $koneksi->prepare("SELECT id_user FROM user WHERE username = ?");
                 $cek->bind_param("s", $username);
                 $cek->execute();
                 $sudah_ada = $cek->get_result()->num_rows > 0;
                 $cek->close();
+
                 if ($sudah_ada) {
                     $pesan = 'Username sudah digunakan. Silakan pilih username lain.';
                 } else {
-                    $password = md5($password_input);
+                    // password_hash jauh lebih aman daripada MD5
+                    $password = password_hash($password_input, PASSWORD_DEFAULT);
                     $stmt = $koneksi->prepare(
                         "INSERT INTO user (nama, username, password, role) VALUES (?, ?, ?, ?)"
                     );
@@ -135,7 +187,7 @@ switch ($aksi) {
                     } else {
                         $pesan = 'Gagal menyimpan data pengguna.';
                     }
-                    if (isset($stmt)) $stmt->close();
+                    $stmt->close();
                 }
             }
         }
@@ -147,6 +199,7 @@ switch ($aksi) {
         <div class="card border-0 shadow-sm">
             <div class="card-body">
                 <form action="index.php?page=user&aksi=tambah" method="POST">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token); ?>">
                     <div class="mb-3">
                         <label class="form-label fw-bold">Nama Lengkap</label>
                         <input type="text" name="nama" class="form-control" maxlength="100" required>
@@ -154,10 +207,12 @@ switch ($aksi) {
                     <div class="mb-3">
                         <label class="form-label fw-bold">Username</label>
                         <input type="text" name="username" class="form-control" maxlength="50" required>
+                        <div class="form-text">3-50 karakter: huruf, angka, titik, atau garis bawah.</div>
                     </div>
                     <div class="mb-3">
                         <label class="form-label fw-bold">Password</label>
-                        <input type="password" name="password" class="form-control" required>
+                        <input type="password" name="password" class="form-control" minlength="6" required>
+                        <div class="form-text">Minimal 6 karakter.</div>
                     </div>
                     <div class="mb-4">
                         <label class="form-label fw-bold">Hak Akses</label>
@@ -175,6 +230,9 @@ switch ($aksi) {
 <?php
         break;
 
+    // ========================================================
+    // UPDATE - Mengubah data pengguna
+    // ========================================================
     case 'edit':
         $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
         if (!$id || $id < 1) {
@@ -195,35 +253,47 @@ switch ($aksi) {
 
         $pesan = '';
         if (isset($_POST['update'])) {
-            $nama = trim($_POST['nama']);
-            $username = trim($_POST['username']);
-            $password_input = trim($_POST['password']);
-            $role = $_POST['role'];
-            if (!in_array($role, ['Admin', 'Kasir'])) {
+            $nama           = trim($_POST['nama'] ?? '');
+            $username       = trim($_POST['username'] ?? '');
+            $password_input = $_POST['password'] ?? '';
+            $role           = $_POST['role'] ?? '';
+
+            if (!csrf_valid($_POST['csrf_token'] ?? '')) {
+                $pesan = 'Sesi form tidak valid. Silakan muat ulang halaman.';
+            } elseif (!in_array($role, ['Admin', 'Kasir'], true)) {
                 $pesan = 'Role yang dipilih tidak valid.';
             } elseif ($nama === '' || $username === '') {
                 $pesan = 'Nama dan username wajib diisi.';
+            } elseif (!preg_match('/^[a-zA-Z0-9_.]{3,50}$/', $username)) {
+                $pesan = 'Username harus 3-50 karakter (huruf, angka, titik, atau garis bawah).';
+            } elseif ($password_input !== '' && strlen($password_input) < 6) {
+                $pesan = 'Password baru minimal 6 karakter.';
             } else {
+                // Username boleh sama dengan milik sendiri, tidak boleh milik orang lain
                 $cek = $koneksi->prepare("SELECT id_user FROM user WHERE username = ? AND id_user <> ?");
                 $cek->bind_param("si", $username, $id);
                 $cek->execute();
                 $username_dipakai = $cek->get_result()->num_rows > 0;
                 $cek->close();
+
                 if ($username_dipakai) {
                     $pesan = 'Username sudah digunakan oleh pengguna lain.';
                 } else {
                     if ($password_input !== '') {
-                        $password = md5($password_input);
+                        // Password diisi -> sekalian ganti password
+                        $password = password_hash($password_input, PASSWORD_DEFAULT);
                         $stmt = $koneksi->prepare(
                             "UPDATE user SET nama = ?, username = ?, password = ?, role = ? WHERE id_user = ?"
                         );
                         $stmt->bind_param("ssssi", $nama, $username, $password, $role, $id);
                     } else {
+                        // Password kosong -> password lama tetap dipakai
                         $stmt = $koneksi->prepare(
                             "UPDATE user SET nama = ?, username = ?, role = ? WHERE id_user = ?"
                         );
                         $stmt->bind_param("sssi", $nama, $username, $role, $id);
                     }
+
                     if ($stmt->execute()) {
                         $stmt->close();
                         echo "<script>
@@ -234,12 +304,12 @@ switch ($aksi) {
                     } else {
                         $pesan = 'Gagal memperbarui data pengguna.';
                     }
-                    if (isset($stmt)) $stmt->close();
+                    $stmt->close();
                 }
             }
-            $data['nama'] = $nama;
+            $data['nama']     = $nama;
             $data['username'] = $username;
-            $data['role'] = $role;
+            $data['role']     = $role;
         }
 ?>
         <h5 class="fw-bold mb-3">Edit Pengguna</h5>
@@ -249,6 +319,7 @@ switch ($aksi) {
         <div class="card border-0 shadow-sm">
             <div class="card-body">
                 <form action="index.php?page=user&aksi=edit&id=<?= (int)$id; ?>" method="POST">
+                    <input type="hidden" name="csrf_token" value="<?= htmlspecialchars($csrf_token); ?>">
                     <div class="mb-3">
                         <label class="form-label fw-bold">Nama Lengkap</label>
                         <input type="text" name="nama" class="form-control" value="<?= htmlspecialchars($data['nama']); ?>" maxlength="100" required>
@@ -260,7 +331,7 @@ switch ($aksi) {
                     <div class="mb-3">
                         <label class="form-label fw-bold">Password Baru</label>
                         <input type="password" name="password" class="form-control" placeholder="Kosongkan jika tidak ingin mengubah password">
-                        <div class="form-text">Password lama tetap digunakan jika kolom ini kosong.</div>
+                        <div class="form-text">Password lama tetap digunakan jika kolom ini kosong. Minimal 6 karakter jika diisi.</div>
                     </div>
                     <div class="mb-4">
                         <label class="form-label fw-bold">Hak Akses</label>
@@ -277,8 +348,19 @@ switch ($aksi) {
 <?php
         break;
 
+    // ========================================================
+    // DELETE - Menghapus pengguna (POST + CSRF)
+    // ========================================================
     case 'hapus':
-        $id = filter_input(INPUT_GET, 'id', FILTER_VALIDATE_INT);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !csrf_valid($_POST['csrf_token'] ?? '')) {
+            echo "<script>
+            alert('Permintaan hapus tidak valid.');
+            window.location='index.php?page=user';
+            </script>";
+            exit;
+        }
+
+        $id = filter_input(INPUT_POST, 'id', FILTER_VALIDATE_INT);
         if (!$id || $id < 1) {
             echo "<script>
             alert('ID pengguna tidak valid.');
@@ -286,6 +368,8 @@ switch ($aksi) {
             </script>";
             exit;
         }
+
+        // Admin tidak boleh menghapus akunnya sendiri yang sedang dipakai
         if ($id == $_SESSION['id_user']) {
             echo "<script>
             alert('Gagal! Anda tidak dapat menghapus akun yang sedang digunakan.');
@@ -293,6 +377,7 @@ switch ($aksi) {
             </script>";
             exit;
         }
+
         $stmt = $koneksi->prepare("DELETE FROM user WHERE id_user = ?");
         $stmt->bind_param("i", $id);
 
@@ -308,6 +393,7 @@ switch ($aksi) {
         window.location='index.php?page=user';
         </script>";
         exit;
+
     default:
         echo '<div class="alert alert-warning">
         Aksi tidak dikenali. Silakan kembali ke daftar pengguna.
